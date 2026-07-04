@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -120,6 +121,7 @@ class RecipeDetailActivity : AppCompatActivity() {
                     rating = rating,
                     onBack = { finish() },
                     onToggleFavorite = { toggleFavorite() },
+                    onRatingChange = { updateRating(it) },
                     onEdit = { openEditPage() },
                     onImageClick = { path -> previewImagePath = path },
                     onImageLongClick = { path -> saveImagePath = path }
@@ -200,6 +202,19 @@ class RecipeDetailActivity : AppCompatActivity() {
             recipeDao.updateFavorite(recipeId, next)
             runOnUiThread {
                 isFavorite = next == 1
+            }
+        }
+    }
+
+    private fun updateRating(score: Int) {
+        if (recipeId <= 0L) return
+        val next = if (rating == score) 0 else score.coerceIn(1, 5)
+        ioExecutor.execute {
+            recipeDao.updateRating(recipeId, next)
+            runOnUiThread {
+                rating = next
+                setResult(RESULT_OK)
+                App.getInstance().requestAutoWebDavUploadIfConfigured()
             }
         }
     }
@@ -290,6 +305,7 @@ private fun RecipeDetailScreen(
     rating: Int,
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onRatingChange: (Int) -> Unit,
     onEdit: () -> Unit,
     onImageClick: (String) -> Unit,
     onImageLongClick: (String) -> Unit
@@ -398,7 +414,10 @@ private fun RecipeDetailScreen(
                             ),
                             contentDescription = stringResource(R.string.recipe_rating_desc, score),
                             tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clickable { onRatingChange(score) }
+                                .padding(4.dp)
                         )
                         if (score < 5) {
                             Spacer(modifier = Modifier.width(8.dp))

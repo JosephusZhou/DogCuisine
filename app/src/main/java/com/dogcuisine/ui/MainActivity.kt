@@ -510,7 +510,7 @@ private fun CategoryPane(
                 )
             }
             if (ratingExpanded) {
-                items(items = (1..5).toList(), key = { "rating-$it" }) { score ->
+                items(items = (5 downTo 1).toList(), key = { "rating-$it" }) { score ->
                     CategoryPaneRow(
                         text = stringResource(R.string.rating_score_format, score),
                         selected = selectedCategoryId == ratingFilterId(score),
