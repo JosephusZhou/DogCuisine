@@ -1,7 +1,7 @@
 package com.dogcuisine.sync;
 
-import android.content.pm.ApplicationInfo;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.util.Base64;
 import android.util.Log;
 
@@ -133,18 +133,23 @@ public class WebDavSyncManager {
         d("restore done, files=" + manifest.files.size());
     }
 
+    /**
+     * 将当前数据库刷盘并复制到快照目录。
+     * 使用 WAL checkpoint，不关闭正在使用的 Room 实例，避免与评分/收藏等并发写冲突导致
+     * “connection pool has been closed”崩溃（自动备份采用同一策略）。
+     */
     private void snapshotDatabaseFiles(@NonNull File dbSnapshotDir) throws Exception {
         App app = App.getInstance();
-        app.reloadDatabase();
-        app.getDatabase().close();
-        try {
-            File dbMain = context.getDatabasePath("dogcuisine.db");
-            copyFileIfExists(dbMain, new File(dbSnapshotDir, "dogcuisine.db"));
-            copyFileIfExists(new File(dbMain.getAbsolutePath() + "-wal"), new File(dbSnapshotDir, "dogcuisine.db-wal"));
-            copyFileIfExists(new File(dbMain.getAbsolutePath() + "-shm"), new File(dbSnapshotDir, "dogcuisine.db-shm"));
-        } finally {
-            app.reloadDatabase();
-        }
+        // 注意：Android FrameworkSQLiteDatabase.execSQL 不支持 PRAGMA，必须用 query
+        app.getDatabase().getOpenHelper().getWritableDatabase()
+                .query("PRAGMA wal_checkpoint(TRUNCATE)")
+                .close();
+
+        File dbMain = context.getDatabasePath("dogcuisine.db");
+        copyFileIfExists(dbMain, new File(dbSnapshotDir, "dogcuisine.db"));
+        // checkpoint(TRUNCATE) 后 wal/shm 通常为空，仍按存在则复制，兼容极端情况
+        copyFileIfExists(new File(dbMain.getAbsolutePath() + "-wal"), new File(dbSnapshotDir, "dogcuisine.db-wal"));
+        copyFileIfExists(new File(dbMain.getAbsolutePath() + "-shm"), new File(dbSnapshotDir, "dogcuisine.db-shm"));
     }
 
     @NonNull

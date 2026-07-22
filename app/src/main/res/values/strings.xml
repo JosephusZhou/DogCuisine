@@ -53,6 +53,7 @@
     <string name="label_steps">步骤</string>
     <string name="label_rating">评分</string>
     <string name="recipe_rating_desc">评 %1$d 分</string>
+    <string name="recipe_rating_save_failed_toast">评分保存失败: %1$s</string>
     <string name="category_rating_collapsed">评分 ▸</string>
     <string name="category_rating_expanded">评分 ▾</string>
     <string name="rating_score_format">%1$d 分</string>

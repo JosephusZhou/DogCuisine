@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.setContent
@@ -29,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +72,7 @@ class RecipeDetailActivity : AppCompatActivity() {
 
     companion object {
         private const val EXTRA_RECIPE_ID = "recipe_id"
+        private const val RATING_DEBOUNCE_MS = 800L
 
         fun createIntent(context: Context, recipeId: Long): Intent {
             return Intent(context, RecipeDetailActivity::class.java)
@@ -77,9 +81,8 @@ class RecipeDetailActivity : AppCompatActivity() {
     }
 
     private lateinit var ioExecutor: ExecutorService
-    private lateinit var recipeDao: RecipeDao
-    private lateinit var categoryDao: CategoryDao
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val gson = Gson()
     private val steps = mutableStateListOf<StepItem>()
 
@@ -90,8 +93,21 @@ class RecipeDetailActivity : AppCompatActivity() {
     private var ingredient by mutableStateOf(StepItem())
     private var isFavorite by mutableStateOf(false)
     private var rating by mutableStateOf(0)
+    private var isRatingSaving by mutableStateOf(false)
     private var previewImagePath by mutableStateOf<String?>(null)
     private var saveImagePath by mutableStateOf<String?>(null)
+    private var pendingRatingSave: Runnable? = null
+    private var pendingRating: Int? = null
+    /** 数据库写入进行中；期间禁止改评分，防止并发写 */
+    private var ratingSaveInFlight by mutableStateOf(false)
+    private var persistedRating = 0
+
+    /**
+     * 每次从 App 取最新 DAO，避免 WebDAV/恢复等路径 reload 数据库后仍持有已关闭连接。
+     */
+    private fun recipeDao(): RecipeDao = App.getInstance().getDatabase().recipeDao()
+
+    private fun categoryDao(): CategoryDao = App.getInstance().getDatabase().categoryDao()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,8 +115,6 @@ class RecipeDetailActivity : AppCompatActivity() {
 
         val app = App.getInstance()
         ioExecutor = app.ioExecutor()
-        recipeDao = app.getDatabase().recipeDao()
-        categoryDao = app.getDatabase().categoryDao()
 
         recipeId = intent.getLongExtra(EXTRA_RECIPE_ID, -1L)
         if (recipeId <= 0L) {
@@ -119,6 +133,8 @@ class RecipeDetailActivity : AppCompatActivity() {
                     steps = steps,
                     isFavorite = isFavorite,
                     rating = rating,
+                    isRatingSaving = isRatingSaving,
+                    ratingInteractionEnabled = !ratingSaveInFlight,
                     onBack = { finish() },
                     onToggleFavorite = { toggleFavorite() },
                     onRatingChange = { updateRating(it) },
@@ -160,6 +176,17 @@ class RecipeDetailActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        flushPendingRatingSave()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        pendingRatingSave?.let { mainHandler.removeCallbacks(it) }
+        pendingRatingSave = null
+        super.onDestroy()
+    }
+
     override fun finish() {
         super.finish()
         overridePendingTransition(R.anim.slide_in_left, R.anim.slide_out_right)
@@ -167,9 +194,9 @@ class RecipeDetailActivity : AppCompatActivity() {
 
     private fun loadRecipe() {
         ioExecutor.execute {
-            val entity = recipeDao.getById(recipeId)
+            val entity = recipeDao().getById(recipeId)
             val category = if (entity?.categoryId != null) {
-                categoryDao.getById(entity.categoryId!!)
+                categoryDao().getById(entity.categoryId!!)
             } else {
                 null
             }
@@ -189,7 +216,10 @@ class RecipeDetailActivity : AppCompatActivity() {
         categoryName = if (category.isNullOrEmpty()) getString(R.string.category_default) else category
         coverImagePath = entity.coverImagePath
         isFavorite = entity.isFavorite == 1
-        rating = entity.rating
+        persistedRating = entity.rating
+        if (pendingRating == null && !ratingSaveInFlight) {
+            rating = entity.rating
+        }
         ingredient = parseIngredient(entity.ingredientJson)
         steps.clear()
         steps.addAll(parseSteps(entity.stepsJson))
@@ -199,7 +229,7 @@ class RecipeDetailActivity : AppCompatActivity() {
         if (recipeId <= 0L) return
         val next = if (isFavorite) 0 else 1
         ioExecutor.execute {
-            recipeDao.updateFavorite(recipeId, next)
+            recipeDao().updateFavorite(recipeId, next)
             runOnUiThread {
                 isFavorite = next == 1
             }
@@ -208,13 +238,78 @@ class RecipeDetailActivity : AppCompatActivity() {
 
     private fun updateRating(score: Int) {
         if (recipeId <= 0L) return
+        // 数据库写入进行中时忽略新点击，避免并发写与自动同步竞态
+        if (ratingSaveInFlight) return
         val next = if (rating == score) 0 else score.coerceIn(1, 5)
+        rating = next
+        pendingRating = next
+        // 点击后立刻展示 loading，直到最终落库完成
+        isRatingSaving = true
+        pendingRatingSave?.let { mainHandler.removeCallbacks(it) }
+        pendingRatingSave = Runnable {
+            pendingRatingSave = null
+            savePendingRating()
+        }
+        mainHandler.postDelayed(pendingRatingSave!!, RATING_DEBOUNCE_MS)
+    }
+
+    private fun flushPendingRatingSave() {
+        if (pendingRating == null) return
+        pendingRatingSave?.let { mainHandler.removeCallbacks(it) }
+        pendingRatingSave = null
+        savePendingRating()
+    }
+
+    private fun savePendingRating() {
+        if (ratingSaveInFlight) return
+        val next = pendingRating ?: return
+        if (next == persistedRating) {
+            pendingRating = null
+            isRatingSaving = false
+            return
+        }
+        ratingSaveInFlight = true
+        isRatingSaving = true
+        val targetRecipeId = recipeId
         ioExecutor.execute {
-            recipeDao.updateRating(recipeId, next)
-            runOnUiThread {
-                rating = next
-                setResult(RESULT_OK)
-                App.getInstance().requestAutoWebDavUploadIfConfigured()
+            try {
+                // 每次写入都取最新 Room 实例，避免持有已 close 的 DAO
+                recipeDao().updateRating(targetRecipeId, next)
+                runOnUiThread {
+                    // 无论 Activity 是否销毁，都先复位写锁，避免异常状态残留
+                    ratingSaveInFlight = false
+                    if (isDestroyed) {
+                        isRatingSaving = false
+                        return@runOnUiThread
+                    }
+                    persistedRating = next
+                    if (pendingRating == next) {
+                        pendingRating = null
+                    }
+                    setResult(RESULT_OK)
+                    App.getInstance().requestAutoWebDavUploadIfConfigured()
+                    if (pendingRating != null && pendingRating != persistedRating) {
+                        // 还有更新的评分待写，继续串行落库
+                        savePendingRating()
+                    } else {
+                        isRatingSaving = false
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                runOnUiThread {
+                    ratingSaveInFlight = false
+                    isRatingSaving = false
+                    if (isDestroyed) return@runOnUiThread
+                    // 失败时回滚 UI 到已持久化值，避免显示与库不一致
+                    rating = persistedRating
+                    pendingRating = null
+                    Toast.makeText(
+                        this,
+                        getString(R.string.recipe_rating_save_failed_toast, e.message ?: "未知错误"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
     }
@@ -303,6 +398,8 @@ private fun RecipeDetailScreen(
     steps: List<StepItem>,
     isFavorite: Boolean,
     rating: Int,
+    isRatingSaving: Boolean,
+    ratingInteractionEnabled: Boolean,
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
     onRatingChange: (Int) -> Unit,
@@ -391,12 +488,25 @@ private fun RecipeDetailScreen(
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = stringResource(R.string.label_rating),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = DogCuisineColors.TextPrimary,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.label_rating),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = DogCuisineColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isRatingSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -413,10 +523,13 @@ private fun RecipeDetailScreen(
                                 }
                             ),
                             contentDescription = stringResource(R.string.recipe_rating_desc, score),
-                            tint = MaterialTheme.colorScheme.secondary,
+                            // 仅在真正落库中时禁用，防抖窗口内仍可调整最终分数
+                            tint = MaterialTheme.colorScheme.secondary.copy(
+                                alpha = if (ratingInteractionEnabled) 1f else 0.45f
+                            ),
                             modifier = Modifier
                                 .size(36.dp)
-                                .clickable { onRatingChange(score) }
+                                .clickable(enabled = ratingInteractionEnabled) { onRatingChange(score) }
                                 .padding(4.dp)
                         )
                         if (score < 5) {
