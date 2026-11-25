@@ -1,2 +1,274 @@
-# DogCuisine
-专属于线条小狗的料理厨房 App
+# 线条小狗菜谱 · DogCuisine
+
+> 专属于线条小狗的料理厨房 App。记录每一道菜谱，管理分类、评分和图片，并把数据牢牢握在自己手里。
+
+[![Android](https://img.shields.io/badge/Android-13%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Jetpack Compose](https://img.shields.io/badge/Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
+[![Room](https://img.shields.io/badge/Room-2.6.1-4CA5FF)](https://developer.android.com/training/data-storage/room)
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue)](./LICENSE)
+
+DogCuisine 是一个原生 Android 菜谱管理应用。它提供分类浏览、收藏、1–5 星评分、关键词搜索、图文步骤、封面裁剪、菜谱等级、 本地备份恢复和 WebDAV 同步等能力，界面采用暖黄、奶油色和金色图标的「线条小狗」视觉风格。
+
+## 功能特性
+
+### 菜谱管理
+
+- 新增、编辑、删除菜谱，支持菜谱名称、封面、分类、评分、食材和多个图文步骤。
+- 步骤支持长按拖动排序，每个步骤和食材都可以附加多张图片。
+- 详情页支持收藏、评分、图片全屏预览，以及长按图片保存到系统相册。
+- 主列表按最近更新时间排序，长按卡片可删除菜谱。
+
+### 分类与筛选
+
+- 分类支持新增、重命名、拖动排序和删除；分类下仍有菜谱时会禁止删除。
+- 左侧分类栏内置两个「伪分类」：
+  - **收藏**：固定 ID `-1`，展示所有已收藏菜谱。
+  - **评分筛选**：ID `-101` 到 `-105`，分别对应 1–5 星筛选。
+- 顶栏提供搜索入口，基于 SQL `LIKE` 匹配名称、正文和食材 JSON，输入后 500 ms 防抖查询。
+
+### 图片处理
+
+- 支持从系统文档选择图片，自动处理 EXIF 旋转、采样缩放和 JPEG 压缩。
+- 图片长边最大 1600 px，JPEG 质量从 85 逐步降到 65，目标单张不超过 600 KB。
+- 封面支持自由缩放和拖动裁剪，输出 1080 × 1080 的方形图片。
+- 删除菜谱时清理封面和步骤图片；应用启动时还会扫描并清理数据库之外的孤儿图片。
+
+### 成长等级
+
+菜谱数量达到阈值后自动升级，并弹出庆祝动画：
+
+| 等级 | 称号 | 所需菜谱数 |
+| --- | --- | --- |
+| 1 | 暗黑料理制造者 | 10 |
+| 2 | 狗狗学徒 | 200 |
+| 3 | 初级狗狗厨师 | 300 |
+| 4 | 中级狗狗厨霸 | 500 |
+| 5 | 高级狗狗厨王 | 800 |
+| 6 | 特级狗狗厨神 | 1000 |
+
+### 数据备份与同步
+
+- **本地备份**：把数据库和图片目录打包为 zip，写入系统下载目录。
+- **自动备份**：每天最多执行一次自动备份，只保留最近 3 份自动备份。
+- **本地恢复**：选择备份 zip 后覆盖数据库和图片，并重新加载数据库实例。
+- **WebDAV 增量同步**：按 SHA-256 校验增量上传新增或变更文件，并删除远端多余文件。
+- **WebDAV 恢复**：下载远端文件并逐个校验 SHA-256，全部通过后再覆盖本地数据。
+- **一致性校验**：对比本地与远端 manifest，提示哪一侧缺少文件或内容不同。
+- **自动上传**：配置 WebDAV 后，保存菜谱、保存分类或更新评分时会自动触发后台上传。
+
+## 技术栈
+
+| 层次 | 技术 |
+| --- | --- |
+| 语言 | Kotlin、Java 17 |
+| UI | Jetpack Compose Material 3、Android View / Dialog、RecyclerView |
+| 状态 | Activity 持有 `mutableStateOf` / `mutableStateListOf` |
+| 数据 | Room 2.6.1、SQLite |
+| 序列化 | Gson |
+| 图片 | Coil、Android Bitmap / ExifInterface |
+| 网络 | `HttpURLConnection` 实现的 WebDAV 客户端 |
+| 构建 | Gradle Wrapper 8.13、AGP 8.13.2、Kotlin 2.0.21 |
+
+## 环境要求
+
+- JDK 17。
+- Android Studio（建议使用支持 compileSdk 36 的版本）。
+- Android SDK Platform 36。
+- 最低运行版本：Android 13（API 33）。
+
+## 快速开始
+
+```bash
+git clone https://github.com/JosephusZhou/DogCuisine.git
+cd DogCuisine
+
+# 构建 Debug APK
+./gradlew :app:assembleDebug
+
+# 安装到已连接的设备或模拟器
+./gradlew :app:installDebug
+```
+
+Debug APK 输出路径：
+
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+如果你使用 Android Studio，直接打开仓库根目录并运行 `app` 配置即可。首次打开时，应用会创建数据库、默认分类和 3 条示例菜谱。
+
+### Release 签名
+
+Release 构建通过根目录的 `key.properties` 读取签名配置（该文件已被 `.gitignore` 忽略）：
+
+```properties
+storeFile=/absolute/path/to/keystore.jks
+storePassword=your_store_password
+keyAlias=your_key_alias
+keyPassword=your_key_password
+```
+
+配置完成后执行：
+
+```bash
+./gradlew :app:assembleRelease
+```
+
+`local.properties` 中的 `sdk.dir` 同样由本地环境生成，不应提交到版本库。
+
+## 项目结构
+
+```text
+DogCuisine/
+├── app/
+│   ├── build.gradle                     # 应用模块配置与依赖
+│   └── src/main/
+│       ├── AndroidManifest.xml
+│       ├── java/com/dogcuisine/
+│       │   ├── App.java                 # 全局 Application：数据库、线程池、初始化、自动备份/同步
+│       │   ├── data/                    # Room 实体、DAO、数据库、等级配置
+│       │   ├── sync/                    # WebDAV 配置与同步实现
+│       │   └── ui/                      # Activity、Compose 页面、主题与通用组件
+│       └── res/                         # 字符串、颜色、主题、图标、布局与动画
+├── docs/
+│   └── design/COLOR_GUIDE.md            # 颜色规范
+├── gradle/libs.versions.toml            # 依赖版本目录
+└── LICENSE                              # GPL-3.0
+```
+
+### 关键入口
+
+| 文件 | 职责 |
+| --- | --- |
+| [App.java](app/src/main/java/com/dogcuisine/App.java) | 全局数据库、单线程 IO、示例数据、图片清理、自动备份、自动 WebDAV 上传 |
+| [MainActivity.kt](app/src/main/java/com/dogcuisine/ui/MainActivity.kt) | 主页面：分类栏、收藏/评分筛选、菜谱列表、搜索与二级页面入口 |
+| [AddRecipeActivity.kt](app/src/main/java/com/dogcuisine/ui/AddRecipeActivity.kt) | 新增/编辑菜谱：封面、分类、评分、食材、步骤、图片压缩与等级检查 |
+| [RecipeDetailActivity.kt](app/src/main/java/com/dogcuisine/ui/RecipeDetailActivity.kt) | 详情页：收藏、评分、图片预览/保存、编辑入口 |
+| [SearchRecipeActivity.kt](app/src/main/java/com/dogcuisine/ui/SearchRecipeActivity.kt) | 关键词搜索与防抖查询 |
+| [CategoryManageActivity.kt](app/src/main/java/com/dogcuisine/ui/CategoryManageActivity.kt) | 分类新增、编辑、拖动排序、删除保护与未保存检查 |
+| [CropCoverActivity.kt](app/src/main/java/com/dogcuisine/ui/CropCoverActivity.kt) | 封面缩放、拖动和方形裁剪 |
+| [BackupRestoreActivity.kt](app/src/main/java/com/dogcuisine/ui/BackupRestoreActivity.kt) | 本地备份与恢复 |
+| [WebDavSyncActivity.kt](app/src/main/java/com/dogcuisine/ui/WebDavSyncActivity.kt) | WebDAV 上传、恢复与一致性校验 |
+| [WebDavSyncManager.java](app/src/main/java/com/dogcuisine/sync/WebDavSyncManager.java) | manifest、增量上传、下载校验、数据库重载 |
+| [AppDatabase.java](app/src/main/java/com/dogcuisine/data/AppDatabase.java) | Room 数据库与迁移 |
+| [DogCuisineTheme.kt](app/src/main/java/com/dogcuisine/ui/DogCuisineTheme.kt) | Compose 主题、颜色对象与页面渐变背景 |
+
+## 架构概览
+
+项目采用单模块、轻量分层的实现方式，不是标准的 ViewModel + Repository 架构：
+
+- UI 层由 `AppCompatActivity` 承载 Compose 内容，页面直接持有 Compose 状态、DAO 和单线程 `ExecutorService`。
+- 跨页面刷新主要依靠 `ActivityResultLauncher`、`setResult(RESULT_OK)` 和 `onResume()`。
+- `App` 持有全局 `AppDatabase`、`ioExecutor`、自动备份线程和自动 WebDAV 上传线程。
+- 恢复数据后会关闭并重建 Room 实例，相关页面每次使用前重新获取最新 DAO。
+
+```mermaid
+flowchart TD
+    UI[Activity / Compose UI] --> APP[App 全局入口]
+    APP --> DB[(Room: dogcuisine.db)]
+    APP --> IMG[files/images]
+    UI --> DB
+    UI --> SYNC[WebDavSyncManager]
+    SYNC --> DB
+    SYNC --> IMG
+    SYNC <--> REMOTE[(WebDAV 远端)]
+    UI --> BACKUP[BackupRestoreActivity]
+    BACKUP --> DB
+    BACKUP --> IMG
+```
+
+## 数据存储
+
+### Room 数据库
+
+数据库文件为 `dogcuisine.db`，当前版本为 **8**，包含 3 张表：
+
+| 表 | 关键字段 |
+| --- | --- |
+| `recipes` | `id`、`name`、`created_at`、`updated_at`、`content`、`cover_image_path`、`steps_json`、`ingredient_json`、`category_id`、`is_favorite`、`rating` |
+| `categories` | `id`、`name`、`sort_order` |
+| `user_profile` | `id`、`current_level` |
+
+- `steps_json` 是 `List<StepItem>` 的 Gson 序列化结果。
+- `ingredient_json` 是单个 `StepItem` 的 Gson 序列化结果。
+- `StepItem` 包含可空文本和图片路径列表。
+- 已提供 3 → 8 的 Room 迁移链。
+
+### 图片目录
+
+所有图片保存在应用私有目录：
+
+```text
+files/images/
+├── cover_<timestamp>.jpg
+└── <prefix>_<timestamp>.jpg
+```
+
+数据库存储图片的本地绝对路径。备份、恢复、同步和图片清理都依赖这一目录结构。
+
+### 本地备份包结构
+
+```text
+dogcuisine_backup_yyyyMMdd_HHmmss.zip
+├── db/
+│   └── dogcuisine.db
+└── images/
+    └── ...
+```
+
+自动备份使用 `dogcuisine_autobackup_yyyyMMdd_HHmmss.zip` 命名，写入系统下载目录，保留最近 3 份。
+
+### WebDAV 远端结构
+
+```text
+<WebDAV 目录>/
+├── manifest.json
+└── data/
+    ├── db/
+    │   ├── dogcuisine.db
+    │   ├── dogcuisine.db-wal
+    │   └── dogcuisine.db-shm
+    └── images/
+        └── ...
+```
+
+- `manifest.json` 记录每个文件的相对路径、大小和 SHA-256。
+- 上传前通过 `PRAGMA wal_checkpoint(TRUNCATE)` 把 WAL 内容刷入主数据库，避免直接关闭正在使用的 Room 实例。
+- 下载恢复会先完成所有文件的校验，再关闭数据库、覆盖数据库与图片目录，最后调用 `App.reloadDatabase()`。
+
+## 设计规范
+
+颜色、主题和渐变背景的完整约定见 [docs/design/COLOR_GUIDE.md](docs/design/COLOR_GUIDE.md)。
+
+要点：
+
+- 颜色唯一来源为 `app/src/main/res/values/colors.xml`。
+- Compose 主题入口为 `DogCuisineTheme`，页面背景统一使用 `dogCuisineBackgroundBrush()`。
+- 非 Material 语义色通过 `DogCuisineColors` 获取，避免在代码中硬编码十六进制颜色。
+
+## 权限与隐私
+
+- 仅声明 `android.permission.INTERNET`，用于 WebDAV 同步。
+- 菜谱、分类、等级、图片和数据库均保存在应用私有目录。
+- 应用不包含广告、统计或第三方分析 SDK。
+- WebDAV 地址、用户名和密码保存在应用私有 `SharedPreferences` 中，当前未做额外加密；请使用可信的 WebDAV 服务并妥善保管设备。
+
+## 已知限制
+
+- WebDAV 同步以「整库 + 图片」为单位，没有字段级合并；多设备同时修改时可能出现后写覆盖。
+- 恢复操作会整体覆盖本地数据库和图片目录，执行前建议先做一次本地备份。
+- 收藏和评分筛选使用负数 ID 的伪分类，不属于真实 `categories` 表数据。
+- Compose 主题当前固定为浅色暖色方案，深色模式尚未完整适配。
+- 项目中的单元测试和仪器测试仍为模板示例，主要依赖手动回归验证。
+
+## 参与贡献
+
+1. 从 `main` 分支创建功能分支，保持改动范围聚焦。
+2. 修改后至少执行一次 `./gradlew :app:assembleDebug`。
+3. 涉及数据库、图片、备份或同步的改动，请同步检查上下游的读写、备份与同步链路。
+4. 提交 Pull Request，并说明改动内容、验证方式和剩余风险。
+
+## License
+
+本项目基于 [GNU General Public License v3.0](./LICENSE) 开源。
