@@ -94,7 +94,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var database: AppDatabase
     private lateinit var ioExecutor: ExecutorService
     private lateinit var categoryManageLauncher: ActivityResultLauncher<Intent>
-    private lateinit var syncLauncher: ActivityResultLauncher<Intent>
+    private lateinit var profileLauncher: ActivityResultLauncher<Intent>
 
     private val categories = mutableStateListOf<CategoryEntity>()
     private val recipes = mutableStateListOf<RecipeEntity>()
@@ -126,7 +126,7 @@ class MainActivity : AppCompatActivity() {
                     loadCategoriesFromDb()
                 }
             }
-        syncLauncher =
+        profileLauncher =
             registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
                 if (result.resultCode == RESULT_OK) {
                     database = App.getInstance().getDatabase()
@@ -152,8 +152,8 @@ class MainActivity : AppCompatActivity() {
                     onSearchClick = { openSearch() },
                     onCategoryManageClick = { openCategoryManage() },
                     onAddClick = { openAddRecipe() },
-                    onSyncClick = { openSync() },
-                    onBackupClick = { openBackupRestore() }
+                    onProfileClick = { openProfile() },
+                    onAboutClick = { openAbout() }
                 )
                 DeleteConfirmDialog(
                     recipe = pendingDeleteRecipe,
@@ -171,6 +171,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        database = App.getInstance().getDatabase()
         updateRecipeCountTitle()
         loadCategoriesFromDb()
     }
@@ -188,12 +189,12 @@ class MainActivity : AppCompatActivity() {
         startActivity(AddRecipeActivity.createIntent(this))
     }
 
-    private fun openSync() {
-        syncLauncher.launch(WebDavSyncActivity.createIntent(this))
+    private fun openProfile() {
+        profileLauncher.launch(ProfileActivity.createIntent(this))
     }
 
-    private fun openBackupRestore() {
-        syncLauncher.launch(BackupRestoreActivity.createIntent(this))
+    private fun openAbout() {
+        startActivity(AboutActivity.createIntent(this))
     }
 
     private fun openRecipeDetail(recipe: RecipeEntity) {
@@ -276,6 +277,8 @@ class MainActivity : AppCompatActivity() {
             deleteImages(recipe)
             database.recipeDao().deleteById(recipeId)
             runOnUiThread {
+                App.getInstance().requestAutoWebDavUploadIfConfigured()
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 Toast.makeText(this, getString(R.string.deleted_toast), Toast.LENGTH_SHORT).show()
                 loadRecipesForSelectedCategory()
             }
@@ -329,8 +332,8 @@ private fun MainScreen(
     onSearchClick: () -> Unit,
     onCategoryManageClick: () -> Unit,
     onAddClick: () -> Unit,
-    onSyncClick: () -> Unit,
-    onBackupClick: () -> Unit
+    onProfileClick: () -> Unit,
+    onAboutClick: () -> Unit
 ) {
     val recipeListState = rememberLazyListState()
 
@@ -349,8 +352,8 @@ private fun MainScreen(
                     onSearchClick = onSearchClick,
                     onCategoryManageClick = onCategoryManageClick,
                     onAddClick = onAddClick,
-                    onSyncClick = onSyncClick,
-                    onBackupClick = onBackupClick
+                    onProfileClick = onProfileClick,
+                    onAboutClick = onAboutClick
                 )
             }
         ) { paddingValues ->
@@ -396,8 +399,8 @@ private fun MainTopBar(
     onSearchClick: () -> Unit,
     onCategoryManageClick: () -> Unit,
     onAddClick: () -> Unit,
-    onSyncClick: () -> Unit,
-    onBackupClick: () -> Unit
+    onProfileClick: () -> Unit,
+    onAboutClick: () -> Unit
 ) {
     TopAppBar(
         title = {
@@ -435,17 +438,17 @@ private fun MainTopBar(
                     onDismissRequest = { onOverflowExpandedChange(false) }
                 ) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.menu_sync)) },
+                        text = { Text(stringResource(R.string.menu_profile)) },
                         onClick = {
                             onOverflowExpandedChange(false)
-                            onSyncClick()
+                            onProfileClick()
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.menu_backup_restore)) },
+                        text = { Text(stringResource(R.string.menu_about)) },
                         onClick = {
                             onOverflowExpandedChange(false)
-                            onBackupClick()
+                            onAboutClick()
                         }
                     )
                 }

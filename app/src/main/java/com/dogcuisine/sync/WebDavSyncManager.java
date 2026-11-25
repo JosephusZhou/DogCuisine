@@ -18,6 +18,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.lang.reflect.Type;
 import java.net.HttpURLConnection;
@@ -30,6 +31,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class WebDavSyncManager {
 
@@ -38,27 +41,81 @@ public class WebDavSyncManager {
     private static final String REMOTE_DATA_DIR = "data";
     private static final int CONNECT_TIMEOUT_MS = 60000; // 60s 连接超时
     private static final int READ_TIMEOUT_MS = 120000;   // 120s 读超时
-    private static final int WRITE_TIMEOUT_MS = 120000;  // 120s 写超时（HttpURLConnection 无独立写超时，使用读超时兜底）
 
     private final Context context;
     private final Gson gson = new Gson();
     private final boolean debuggable;
+    private final int connectTimeoutMs;
+    private final int readTimeoutMs;
+    @Nullable
+    private final AtomicBoolean cancelSignal;
 
     public WebDavSyncManager(@NonNull Context context) {
+        this(context, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS, null);
+    }
+
+    public WebDavSyncManager(@NonNull Context context,
+                             int connectTimeoutMs,
+                             int readTimeoutMs,
+                             @Nullable AtomicBoolean cancelSignal) {
         this.context = context.getApplicationContext();
         this.debuggable = (this.context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        this.connectTimeoutMs = connectTimeoutMs > 0 ? connectTimeoutMs : CONNECT_TIMEOUT_MS;
+        this.readTimeoutMs = readTimeoutMs > 0 ? readTimeoutMs : READ_TIMEOUT_MS;
+        this.cancelSignal = cancelSignal;
+    }
+
+    /**
+     * 只读本地快照：一次数据库 WAL 刷盘拷贝与全量文件 SHA-256 摘要，可被多账号并行复用。
+     */
+    public static final class LocalSnapshot implements AutoCloseable {
+        private final File snapshotDir;
+        private final List<LocalFileEntry> localFiles;
+        private boolean closed = false;
+
+        private LocalSnapshot(@NonNull File snapshotDir, @NonNull List<LocalFileEntry> localFiles) {
+            this.snapshotDir = snapshotDir;
+            this.localFiles = localFiles;
+        }
+
+        @Override
+        public void close() {
+            if (!closed) {
+                closed = true;
+                deleteRecursivelyStatic(snapshotDir);
+            }
+        }
+    }
+
+    @NonNull
+    public LocalSnapshot prepareLocalSnapshot() throws Exception {
+        File root = new File(context.getCacheDir(), "sync_snapshot");
+        if (!root.exists()) root.mkdirs();
+        File snapshotDir = new File(root, "run_" + UUID.randomUUID());
+        recreateDir(snapshotDir);
+        try {
+            snapshotDatabaseFiles(snapshotDir);
+            List<LocalFileEntry> localFiles = Collections.unmodifiableList(buildLocalFileEntries(snapshotDir));
+            return new LocalSnapshot(snapshotDir, localFiles);
+        } catch (Exception e) {
+            deleteRecursively(snapshotDir);
+            throw e;
+        }
     }
 
     public void upload(@NonNull String baseUrl, @Nullable String username, @Nullable String password) throws Exception {
+        try (LocalSnapshot snapshot = prepareLocalSnapshot()) {
+            upload(baseUrl, username, password, snapshot);
+        }
+    }
+
+    public void upload(@NonNull String baseUrl,
+                       @Nullable String username,
+                       @Nullable String password,
+                       @NonNull LocalSnapshot snapshot) throws Exception {
         d("upload start, baseUrl=" + baseUrl);
-        File workspace = new File(context.getCacheDir(), "sync_incremental");
-        if (!workspace.exists()) workspace.mkdirs();
-
-        File dbSnapshotDir = new File(workspace, "db_snapshot");
-        recreateDir(dbSnapshotDir);
-        snapshotDatabaseFiles(dbSnapshotDir);
-
-        List<LocalFileEntry> localFiles = buildLocalFileEntries(dbSnapshotDir);
+        checkCancelled();
+        List<LocalFileEntry> localFiles = snapshot.localFiles;
         SyncManifest remoteManifest = downloadManifestIfExists(baseUrl, username, password);
         if (remoteManifest == null) {
             d("manifest not found, treat as first full upload");
@@ -67,6 +124,7 @@ public class WebDavSyncManager {
 
         // 上传新增/变更文件
         for (LocalFileEntry entry : localFiles) {
+            checkCancelled();
             ManifestFile remote = remoteMap.get(entry.path);
             if (remote == null || !entry.sha256.equals(remote.sha256) || entry.size != remote.size) {
                 String fileUrl = buildDataFileUrl(baseUrl, entry.path);
@@ -80,6 +138,7 @@ public class WebDavSyncManager {
             localMap.put(file.path, file);
         }
         for (ManifestFile remoteFile : remoteMap.values()) {
+            checkCancelled();
             if (!localMap.containsKey(remoteFile.path)) {
                 String fileUrl = buildDataFileUrl(baseUrl, remoteFile.path);
                 deleteFileIfExists(fileUrl, username, password);
@@ -87,6 +146,7 @@ public class WebDavSyncManager {
         }
 
         // 上传最新 manifest
+        checkCancelled();
         SyncManifest latest = new SyncManifest();
         latest.version = 1;
         latest.updatedAt = System.currentTimeMillis();
@@ -109,28 +169,35 @@ public class WebDavSyncManager {
             manifest.files = Collections.emptyList();
         }
 
-        File workspace = new File(context.getCacheDir(), "sync_incremental_restore");
+        File restoreRoot = new File(context.getCacheDir(), "sync_incremental_restore");
+        if (!restoreRoot.exists()) restoreRoot.mkdirs();
+        File workspace = new File(restoreRoot, "run_" + UUID.randomUUID());
         recreateDir(workspace);
 
-        // 全量下载 manifest 中列出的所有文件
-        for (ManifestFile item : manifest.files) {
-            File outFile = new File(workspace, item.path);
-            if (!isChildPath(workspace, outFile)) {
-                throw new IOException(context.getString(R.string.webdav_invalid_remote_path, item.path));
-            }
-            File parent = outFile.getParentFile();
-            if (parent != null && !parent.exists()) parent.mkdirs();
-            downloadFile(buildDataFileUrl(baseUrl, item.path), outFile, username, password);
+        try {
+            // 全量下载 manifest 中列出的所有文件
+            for (ManifestFile item : manifest.files) {
+                File outFile = new File(workspace, item.path);
+                if (!isChildPath(workspace, outFile)) {
+                    throw new IOException(context.getString(R.string.webdav_invalid_remote_path, item.path));
+                }
+                File parent = outFile.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                downloadFile(buildDataFileUrl(baseUrl, item.path), outFile, username, password);
 
-            // 完整性校验
-            String actual = sha256(outFile);
-            if (!actual.equals(item.sha256)) {
-                throw new IOException(context.getString(R.string.webdav_file_checksum_failed, item.path));
+                // 完整性校验
+                String actual = sha256(outFile);
+                if (!actual.equals(item.sha256)) {
+                    throw new IOException(context.getString(R.string.webdav_file_checksum_failed, item.path));
+                }
             }
+
+            restoreFromWorkspace(workspace);
+            App.getInstance().clearPendingSyncStateOnRestore();
+            d("restore done, files=" + manifest.files.size());
+        } finally {
+            deleteRecursively(workspace);
         }
-
-        restoreFromWorkspace(workspace);
-        d("restore done, files=" + manifest.files.size());
     }
 
     /**
@@ -302,11 +369,14 @@ public class WebDavSyncManager {
                                 @Nullable String username,
                                 @Nullable String password) throws Exception {
         File temp = File.createTempFile("manifest", ".json", context.getCacheDir());
-        try (OutputStream out = new FileOutputStream(temp)) {
-            out.write(gson.toJson(manifest).getBytes(StandardCharsets.UTF_8));
+        try {
+            try (OutputStream out = new FileOutputStream(temp)) {
+                out.write(gson.toJson(manifest).getBytes(StandardCharsets.UTF_8));
+            }
+            putFile(buildManifestUrl(baseUrl), temp, username, password);
+        } finally {
+            temp.delete();
         }
-        putFile(buildManifestUrl(baseUrl), temp, username, password);
-        temp.delete();
     }
 
     @NonNull
@@ -413,11 +483,12 @@ public class WebDavSyncManager {
                                              @NonNull String method,
                                              @Nullable String username,
                                              @Nullable String password) throws Exception {
+        checkCancelled();
         URL url = new URL(rawUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-        // HttpURLConnection 没有单独的写超时，使用较大的读超时覆盖长时间上传/下载
-        conn.setReadTimeout(Math.max(READ_TIMEOUT_MS, WRITE_TIMEOUT_MS));
+        conn.setConnectTimeout(connectTimeoutMs);
+        // HttpURLConnection 没有单独的写超时，使用读超时覆盖上传/下载
+        conn.setReadTimeout(Math.max(readTimeoutMs, connectTimeoutMs));
         conn.setRequestMethod(method);
         conn.setUseCaches(false);
         if (username != null && !username.isEmpty()) {
@@ -477,16 +548,26 @@ public class WebDavSyncManager {
     }
 
     private void deleteRecursively(@NonNull File file) {
+        deleteRecursivelyStatic(file);
+    }
+
+    private static void deleteRecursivelyStatic(@NonNull File file) {
         if (!file.exists()) return;
         if (file.isDirectory()) {
             File[] children = file.listFiles();
             if (children != null) {
                 for (File child : children) {
-                    deleteRecursively(child);
+                    deleteRecursivelyStatic(child);
                 }
             }
         }
         file.delete();
+    }
+
+    private void checkCancelled() throws IOException {
+        if (cancelSignal != null && (cancelSignal.get() || Thread.currentThread().isInterrupted())) {
+            throw new InterruptedIOException("WebDAV sync cancelled");
+        }
     }
 
     private boolean isChildPath(@NonNull File parent, @NonNull File child) throws IOException {
@@ -505,17 +586,21 @@ public class WebDavSyncManager {
 
     @NonNull
     public VerifyResult verify(@NonNull String baseUrl, @Nullable String username, @Nullable String password) throws Exception {
+        try (LocalSnapshot snapshot = prepareLocalSnapshot()) {
+            return verify(baseUrl, username, password, snapshot);
+        }
+    }
+
+    @NonNull
+    public VerifyResult verify(@NonNull String baseUrl,
+                               @Nullable String username,
+                               @Nullable String password,
+                               @NonNull LocalSnapshot snapshot) throws Exception {
         d("verify start, baseUrl=" + baseUrl);
+        checkCancelled();
         VerifyResult result = new VerifyResult();
 
-        File workspace = new File(context.getCacheDir(), "sync_verify");
-        if (!workspace.exists()) workspace.mkdirs();
-
-        File dbSnapshotDir = new File(workspace, "db_snapshot");
-        recreateDir(dbSnapshotDir);
-        snapshotDatabaseFiles(dbSnapshotDir);
-
-        List<LocalFileEntry> localFiles = buildLocalFileEntries(dbSnapshotDir);
+        List<LocalFileEntry> localFiles = snapshot.localFiles;
         Map<String, LocalFileEntry> localMap = new HashMap<>();
         for (LocalFileEntry file : localFiles) {
             localMap.put(file.path, file);

@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -112,22 +113,40 @@ class BackupRestoreActivity : AppCompatActivity() {
 
     private fun pickRestoreFile() {
         if (isWorking) return
+        if (App.getInstance().isAutoWebDavUploading()) {
+            Toast.makeText(this, getString(R.string.webdav_uploading_background_toast), Toast.LENGTH_SHORT).show()
+            return
+        }
         restorePicker.launch(arrayOf("application/zip", "application/octet-stream"))
     }
 
     private fun startBackup() {
         if (isWorking) return
+        if (App.getInstance().isAutoWebDavUploading()) {
+            Toast.makeText(this, getString(R.string.webdav_uploading_background_toast), Toast.LENGTH_SHORT).show()
+            return
+        }
         setLoading(true)
         ioExecutor.execute {
+            if (!App.getInstance().acquireUserTransferLock(false)) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    setLoading(false)
+                    Toast.makeText(this, getString(R.string.webdav_uploading_background_toast), Toast.LENGTH_SHORT).show()
+                }
+                return@execute
+            }
             try {
                 val path = createBackupZip()
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     setLoading(false)
                     backupStatus = getString(R.string.backup_done_status, path)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     setLoading(false)
                     Toast.makeText(
                         this,
@@ -135,18 +154,34 @@ class BackupRestoreActivity : AppCompatActivity() {
                         Toast.LENGTH_LONG
                     ).show()
                 }
+            } finally {
+                App.getInstance().releaseUserTransferLock()
             }
         }
     }
 
     private fun startRestore(uri: Uri) {
         if (isWorking) return
+        if (App.getInstance().isAutoWebDavUploading()) {
+            Toast.makeText(this, getString(R.string.webdav_uploading_background_toast), Toast.LENGTH_SHORT).show()
+            return
+        }
         setLoading(true)
         ioExecutor.execute {
+            if (!App.getInstance().acquireUserTransferLock(true)) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    setLoading(false)
+                    Toast.makeText(this, getString(R.string.webdav_uploading_background_toast), Toast.LENGTH_SHORT).show()
+                }
+                return@execute
+            }
             try {
                 val tempZip = copyUriToCache(uri)
                 restoreFromZip(tempZip)
+                App.getInstance().clearPendingSyncStateOnRestore()
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     setLoading(false)
                     restoreStatus = getString(R.string.restore_done_status)
                     setResult(RESULT_OK)
@@ -154,6 +189,7 @@ class BackupRestoreActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 e.printStackTrace()
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     setLoading(false)
                     Toast.makeText(
                         this,
@@ -161,6 +197,8 @@ class BackupRestoreActivity : AppCompatActivity() {
                         Toast.LENGTH_LONG
                     ).show()
                 }
+            } finally {
+                App.getInstance().releaseUserTransferLock()
             }
         }
     }
@@ -438,7 +476,8 @@ private fun ActionCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(text = title, style = MaterialTheme.typography.titleMedium)

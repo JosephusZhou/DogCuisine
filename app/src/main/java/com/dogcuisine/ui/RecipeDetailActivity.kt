@@ -231,7 +231,10 @@ class RecipeDetailActivity : AppCompatActivity() {
         ioExecutor.execute {
             recipeDao().updateFavorite(recipeId, next)
             runOnUiThread {
+                App.getInstance().requestAutoWebDavUploadIfConfigured()
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 isFavorite = next == 1
+                setResult(RESULT_OK)
             }
         }
     }
@@ -276,8 +279,9 @@ class RecipeDetailActivity : AppCompatActivity() {
                 // 每次写入都取最新 Room 实例，避免持有已 close 的 DAO
                 recipeDao().updateRating(targetRecipeId, next)
                 runOnUiThread {
-                    // 无论 Activity 是否销毁，都先复位写锁，避免异常状态残留
+                    // 无论 Activity 是否销毁，都先复位写锁并触发自动同步，避免改评分后秒退漏传
                     ratingSaveInFlight = false
+                    App.getInstance().requestAutoWebDavUploadIfConfigured()
                     if (isDestroyed) {
                         isRatingSaving = false
                         return@runOnUiThread
@@ -287,7 +291,6 @@ class RecipeDetailActivity : AppCompatActivity() {
                         pendingRating = null
                     }
                     setResult(RESULT_OK)
-                    App.getInstance().requestAutoWebDavUploadIfConfigured()
                     if (pendingRating != null && pendingRating != persistedRating) {
                         // 还有更新的评分待写，继续串行落库
                         savePendingRating()

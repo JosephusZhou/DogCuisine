@@ -27,8 +27,8 @@
     <string name="category_empty">暂无分类</string>
 
     <string name="main_browse_tip">按分类浏览，长按卡片删除</string>
-    <string name="menu_sync">远程同步</string>
-    <string name="menu_backup_restore">备份与恢复</string>
+    <string name="menu_profile">我的</string>
+    <string name="menu_about">关于</string>
     <string name="label_category">分类</string>
     <string name="last_edited_format">最近编辑：%1$s</string>
     <string name="empty_recipes_title">暂无菜谱</string>
@@ -77,9 +77,24 @@
     <string name="delete_image_desc">删除图片</string>
     <string name="drag_reorder_desc">拖动排序</string>
 
-    <string name="webdav_sync_info">说明：同步会包含数据库和所有图片。</string>
+    <string name="webdav_sync_info">说明：上传会同步到全部配置，恢复与校验使用当前选中的配置。</string>
+    <string name="webdav_config_list_title">我的 WebDAV 配置</string>
+    <string name="webdav_config_add">新增配置</string>
+    <string name="webdav_config_add_title">新增配置</string>
+    <string name="webdav_config_edit_title">编辑配置</string>
+    <string name="webdav_config_delete_title">删除配置</string>
+    <string name="webdav_config_delete_message">确定删除“%1$s”吗？删除后不可恢复。</string>
+    <string name="webdav_config_unnamed">未命名配置</string>
+    <string name="webdav_config_selected">当前选中</string>
+    <string name="webdav_config_empty_title">还没有 WebDAV 配置</string>
+    <string name="webdav_config_empty_hint">点击下方“新增配置”添加账号，之后可上传、恢复或校验。</string>
+    <string name="webdav_name_label">配置名称</string>
+    <string name="webdav_name_placeholder">例如：家里的 NAS</string>
+    <string name="webdav_no_config_toast">请先新增 WebDAV 配置</string>
+    <string name="webdav_no_selected_toast">请先选择一个 WebDAV 配置</string>
     <string name="webdav_uploading_background_toast">正在后台上传中，不可操作</string>
     <string name="webdav_url_required_toast">请填写 WebDAV URL</string>
+    <string name="webdav_url_invalid_toast">请输入以 http:// 或 https:// 开头的有效 WebDAV URL</string>
     <string name="webdav_uploading">正在上传数据库和图片到 WebDAV...</string>
     <string name="webdav_upload_done">上传完成</string>
     <string name="webdav_upload_success">上传成功</string>
@@ -91,13 +106,20 @@
     <string name="webdav_restore_failed">恢复失败</string>
     <string name="webdav_restore_failed_with_reason">恢复失败: %1$s</string>
     <string name="webdav_title">WebDAV 同步</string>
-    <string name="webdav_subtitle">上传或恢复数据库与图片</string>
+    <string name="webdav_subtitle">管理多个配置，上传全部、按配置恢复或校验</string>
     <string name="webdav_url_label">WebDAV 目录 URL</string>
     <string name="webdav_url_placeholder">例如：https://example.com/dav</string>
     <string name="webdav_username_label">用户名</string>
     <string name="webdav_password_label">密码</string>
-    <string name="webdav_upload_button">上传到 WebDAV</string>
-    <string name="webdav_restore_button">从 WebDAV 恢复</string>
+    <string name="webdav_upload_button">全部上传</string>
+    <string name="webdav_restore_button">恢复选中</string>
+    <string name="webdav_upload_partial_failed">上传完成：%1$d/%2$d 个配置成功</string>
+    <string name="webdav_upload_result_title">上传结果</string>
+    <string name="webdav_upload_result_success">成功</string>
+    <string name="webdav_upload_result_failed">失败</string>
+    <string name="webdav_restore_confirm_title">确认恢复</string>
+    <string name="webdav_restore_confirm_message">将从“%1$s”（%2$s）下载数据并覆盖本地数据库和图片，确定继续吗？</string>
+    <string name="webdav_restore_confirm_action">开始恢复</string>
     <string name="webdav_invalid_remote_path">非法远端路径: %1$s</string>
     <string name="webdav_file_checksum_failed">文件校验失败: %1$s</string>
     <string name="webdav_manifest_missing">远端不存在 manifest.json，请先执行一次上传同步</string>
@@ -106,7 +128,7 @@
     <string name="webdav_download_http_failed">WebDAV 下载失败，HTTP %1$d - %2$s</string>
     <string name="webdav_delete_http_failed">WebDAV 删除失败，HTTP %1$d - %2$s</string>
 
-    <string name="webdav_verify_button">校验数据一致性</string>
+    <string name="webdav_verify_button">校验选中配置</string>
     <string name="webdav_verifying">正在校验本地与远程数据…</string>
     <string name="webdav_verify_done">校验完成</string>
     <string name="webdav_verify_consistent">校验完成，数据一致 ✓</string>
@@ -164,6 +186,20 @@
     <string name="content_desc_delete">删除</string>
     <string name="content_desc_reorder">拖动排序</string>
     <string name="content_desc_add_category">新增分类</string>
+
+    <string name="profile_title">我的</string>
+    <string name="profile_subtitle">等级与数据同步</string>
+    <string name="profile_level_label">厨师等级</string>
+    <string name="profile_level_none">未获得称号</string>
+    <string name="profile_level_dialog_title">当前等级</string>
+    <string name="profile_remote_title">远程同步与恢复</string>
+    <string name="profile_remote_desc">通过 WebDAV 上传或恢复数据库与图片</string>
+    <string name="profile_local_title">本地同步与恢复</string>
+    <string name="profile_local_desc">导出或导入本地备份 zip</string>
+
+    <string name="about_title">关于</string>
+    <string name="about_subtitle">应用信息</string>
+    <string name="about_version_format">版本 %1$s</string>
 
     <string name="level_up_prefix">恭喜你达成</string>
     <string name="level_up_default_title">狗狗学徒</string>

@@ -35,9 +35,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -48,8 +50,15 @@ public class App extends Application {
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService autoSyncExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService autoBackupExecutor = Executors.newSingleThreadExecutor();
-    private final AtomicBoolean autoSyncRunning = new AtomicBoolean(false);
+    private final ReentrantLock transferLock = new ReentrantLock();
+    private final AtomicBoolean regularAutoSyncRunning = new AtomicBoolean(false);
+    private final AtomicBoolean coldStartSyncRunning = new AtomicBoolean(false);
     private final AtomicBoolean autoSyncRequested = new AtomicBoolean(false);
+    private final AtomicBoolean coldStartCancelled = new AtomicBoolean(false);
+    private volatile ExecutorService activeColdStartPool = null;
+
+    private static final int COLD_START_CONNECT_TIMEOUT_MS = 8000;
+    private static final int COLD_START_READ_TIMEOUT_MS = 20000;
 
     private static final String PREF_AUTO_BACKUP = "auto_backup";
     private static final String KEY_LAST_AUTO_BACKUP_TIME = "last_auto_backup_time";
@@ -122,6 +131,9 @@ public class App extends Application {
 
             // 数据库初始化完成后，检查并执行自动本地备份
             triggerAutoBackupIfNeeded();
+
+            // 冷启动仅对待同步账本中未完成的账号补传
+            requestColdStartWebDavSyncIfConfigured();
         });
     }
 
@@ -257,35 +269,196 @@ public class App extends Application {
     }
 
     public void requestAutoWebDavUploadIfConfigured() {
-        WebDavSyncConfig config = WebDavSyncConfig.load(this);
-        if (config == null) {
+        List<WebDavSyncConfig> currentConfigs = WebDavSyncConfig.loadAll(this);
+        if (currentConfigs.isEmpty()) {
             return;
         }
+        WebDavSyncConfig.markAllAccountsPending(this, currentConfigs);
         autoSyncRequested.set(true);
         autoSyncExecutor.execute(() -> {
-            if (!autoSyncRunning.compareAndSet(false, true)) {
+            if (regularAutoSyncRunning.get()) {
                 return;
             }
+            transferLock.lock();
+            regularAutoSyncRunning.set(true);
             try {
                 while (autoSyncRequested.getAndSet(false)) {
-                    WebDavSyncConfig latestConfig = WebDavSyncConfig.load(this);
-                    if (latestConfig == null) {
+                    Set<String> pendingIds = WebDavSyncConfig.getPendingAccountIds(this);
+                    if (pendingIds.isEmpty()) {
                         break;
                     }
-                    try {
-                        new WebDavSyncManager(this).upload(latestConfig.url, latestConfig.user, latestConfig.pass);
-                    } catch (Exception e) {
-                        e.printStackTrace();
+                    List<WebDavSyncConfig> configs = filterConfigsByIds(
+                            WebDavSyncConfig.loadAll(this), pendingIds);
+                    if (configs.isEmpty()) {
+                        WebDavSyncConfig.clearPendingAccounts(this);
+                        break;
                     }
+                    uploadPendingParallel(configs, false);
                 }
             } finally {
-                autoSyncRunning.set(false);
+                regularAutoSyncRunning.set(false);
+                transferLock.unlock();
             }
         });
     }
 
+    /**
+     * 冷启动补传：仅当待同步账本非空时，对未完成的账号使用短超时补传；账本为空则直接跳过，
+     * 避免新装/重装设备将示例库误覆盖到远端。
+     */
+    private void requestColdStartWebDavSyncIfConfigured() {
+        Set<String> pendingIds = WebDavSyncConfig.getPendingAccountIds(this);
+        if (pendingIds.isEmpty()) {
+            return;
+        }
+        if (WebDavSyncConfig.loadAll(this).isEmpty()) {
+            WebDavSyncConfig.clearPendingAccounts(this);
+            return;
+        }
+        autoSyncExecutor.execute(() -> {
+            coldStartCancelled.set(false);
+            transferLock.lock();
+            coldStartSyncRunning.set(true);
+            try {
+                Set<String> currentPending = WebDavSyncConfig.getPendingAccountIds(this);
+                if (!currentPending.isEmpty() && !coldStartCancelled.get()) {
+                    List<WebDavSyncConfig> targets = filterConfigsByIds(
+                            WebDavSyncConfig.loadAll(this), currentPending);
+                    if (targets.isEmpty()) {
+                        WebDavSyncConfig.clearPendingAccounts(this);
+                    } else {
+                        uploadPendingParallel(targets, true);
+                    }
+                }
+            } finally {
+                coldStartSyncRunning.set(false);
+                transferLock.unlock();
+            }
+        });
+    }
+
+    @NonNull
+    private List<WebDavSyncConfig> filterConfigsByIds(@NonNull List<WebDavSyncConfig> allConfigs,
+                                                      @NonNull Set<String> ids) {
+        List<WebDavSyncConfig> matched = new ArrayList<>();
+        for (WebDavSyncConfig config : allConfigs) {
+            if (ids.contains(config.id)) {
+                matched.add(config);
+            }
+        }
+        return matched;
+    }
+
+    private void uploadPendingParallel(@NonNull List<WebDavSyncConfig> configs, boolean isColdStart) {
+        if (configs.isEmpty()) {
+            return;
+        }
+        WebDavSyncManager snapshotManager = isColdStart
+                ? new WebDavSyncManager(this, COLD_START_CONNECT_TIMEOUT_MS, COLD_START_READ_TIMEOUT_MS, coldStartCancelled)
+                : new WebDavSyncManager(this);
+
+        try (WebDavSyncManager.LocalSnapshot snapshot = snapshotManager.prepareLocalSnapshot()) {
+            CountDownLatch latch = new CountDownLatch(configs.size());
+            ExecutorService pool = Executors.newFixedThreadPool(configs.size());
+            if (isColdStart) {
+                activeColdStartPool = pool;
+            }
+            try {
+                for (WebDavSyncConfig config : configs) {
+                    pool.execute(() -> {
+                        try {
+                            if (isColdStart && coldStartCancelled.get()) {
+                                return;
+                            }
+                            WebDavSyncManager manager = isColdStart
+                                    ? new WebDavSyncManager(this, COLD_START_CONNECT_TIMEOUT_MS, COLD_START_READ_TIMEOUT_MS, coldStartCancelled)
+                                    : new WebDavSyncManager(this);
+                            manager.upload(config.url, config.user, config.pass, snapshot);
+                            WebDavSyncConfig.removePendingAccount(this, config.id);
+                        } catch (Exception e) {
+                            e.printStackTrace();
+                        } finally {
+                            latch.countDown();
+                        }
+                    });
+                }
+                awaitAndShutdown(pool, latch);
+            } finally {
+                if (isColdStart && activeColdStartPool == pool) {
+                    activeColdStartPool = null;
+                }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void awaitAndShutdown(@NonNull ExecutorService pool, @NonNull CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            pool.shutdown();
+        }
+    }
+
     public boolean isAutoWebDavUploading() {
-        return autoSyncRunning.get();
+        return regularAutoSyncRunning.get();
+    }
+
+    /**
+     * 为手动上传/恢复/校验或本地备份/恢复获取原子互斥锁；
+     * 若当前仅冷启动补传在运行且允许中止（cancelColdStart=true），会立即通知中止并等待其释放锁。
+     * 若常规后台自动上传正在运行，直接返回 false，不阻塞用户。
+     */
+    public boolean acquireUserTransferLock(boolean cancelColdStart) {
+        if (regularAutoSyncRunning.get()) {
+            return false;
+        }
+        if (cancelColdStart && coldStartSyncRunning.get()) {
+            coldStartCancelled.set(true);
+            ExecutorService pool = activeColdStartPool;
+            if (pool != null) {
+                pool.shutdownNow();
+            }
+        }
+        while (true) {
+            if (transferLock.tryLock()) {
+                if (regularAutoSyncRunning.get()) {
+                    transferLock.unlock();
+                    return false;
+                }
+                return true;
+            }
+            if (regularAutoSyncRunning.get()) {
+                return false;
+            }
+            if (cancelColdStart && coldStartSyncRunning.get()) {
+                coldStartCancelled.set(true);
+                ExecutorService pool = activeColdStartPool;
+                if (pool != null) {
+                    pool.shutdownNow();
+                }
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    public void releaseUserTransferLock() {
+        if (transferLock.isHeldByCurrentThread()) {
+            transferLock.unlock();
+        }
+    }
+
+    public void clearPendingSyncStateOnRestore() {
+        autoSyncRequested.set(false);
+        WebDavSyncConfig.clearPendingAccounts(this);
     }
 
     public ExecutorService ioExecutor() {
@@ -305,11 +478,16 @@ public class App extends Application {
             return;
         }
         autoBackupExecutor.execute(() -> {
+            if (!transferLock.tryLock()) {
+                return;
+            }
             try {
                 performAutoBackup();
                 cleanupOldAutoBackups();
             } catch (Exception e) {
                 e.printStackTrace();
+            } finally {
+                transferLock.unlock();
             }
         });
     }
