@@ -132,6 +132,9 @@ public class App extends Application {
             // 数据库初始化完成后，检查并执行自动本地备份
             triggerAutoBackupIfNeeded();
 
+            // 冷启动升级既有 WebDAV 配置 URL（去除 query/fragment/尾斜杠及末尾 DogCuisine）
+            WebDavSyncConfig.migrateUrlsIfNeeded(this);
+
             // 冷启动仅对待同步账本中未完成的账号补传
             requestColdStartWebDavSyncIfConfigured();
         });

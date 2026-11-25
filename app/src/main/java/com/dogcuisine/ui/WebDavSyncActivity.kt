@@ -56,7 +56,6 @@ import com.dogcuisine.App
 import com.dogcuisine.R
 import com.dogcuisine.sync.WebDavSyncConfig
 import com.dogcuisine.sync.WebDavSyncManager
-import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -183,8 +182,13 @@ class WebDavSyncActivity : AppCompatActivity() {
         return configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
     }
 
+    private fun clearOperationResults() {
+        uploadResults = emptyList()
+        verifyResult = null
+    }
+
     private fun selectConfig(id: String) {
-        if (isSyncing || isVerifying) {
+        if (isSyncing || isVerifying || selectedId == id) {
             return
         }
         WebDavSyncConfig.setSelectedId(this, id)
@@ -218,40 +222,34 @@ class WebDavSyncActivity : AppCompatActivity() {
         showConfigDialog = true
     }
 
-    private fun isValidHttpUrl(rawUrl: String): Boolean {
-        val lower = rawUrl.lowercase()
-        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
-            return false
-        }
-        return runCatching {
-            val parsed = URL(rawUrl)
-            !parsed.host.isNullOrBlank()
-        }.getOrDefault(false)
-    }
-
     private fun saveConfigForm() {
         val name = formName.trim()
-        val url = formUrl.trim()
+        val rawUrl = formUrl.trim()
         val user = formUser.trim()
         val pass = formPass
-        if (url.isEmpty()) {
+        if (rawUrl.isEmpty()) {
             Toast.makeText(this, getString(R.string.webdav_url_required_toast), Toast.LENGTH_SHORT).show()
             return
         }
-        if (!isValidHttpUrl(url)) {
+        if (WebDavSyncConfig.containsEmbeddedUserInfo(rawUrl)) {
+            Toast.makeText(this, getString(R.string.webdav_url_userinfo_not_supported), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val normalizedUrl = WebDavSyncConfig.normalizeServerUrl(rawUrl)
+        if (normalizedUrl == null) {
             Toast.makeText(this, getString(R.string.webdav_url_invalid_toast), Toast.LENGTH_SHORT).show()
             return
         }
         val editing = editingConfig
         if (editing == null) {
-            WebDavSyncConfig.add(this, name, url, user, pass)
+            WebDavSyncConfig.add(this, name, normalizedUrl, user, pass)
         } else {
-            WebDavSyncConfig.update(this, editing.id, name, url, user, pass)
+            WebDavSyncConfig.update(this, editing.id, name, normalizedUrl, user, pass)
         }
         showConfigDialog = false
         editingConfig = null
-        uploadResults = emptyList()
-        verifyResult = null
+        clearOperationResults()
+        syncStatus = getString(R.string.webdav_sync_info)
         refreshConfigs()
     }
 
@@ -260,8 +258,8 @@ class WebDavSyncActivity : AppCompatActivity() {
         deleteTarget = null
         WebDavSyncConfig.delete(this, target.id)
         refreshConfigs()
-        uploadResults = emptyList()
-        verifyResult = null
+        clearOperationResults()
+        syncStatus = getString(R.string.webdav_sync_info)
     }
 
     private fun startUploadAll() {
@@ -277,7 +275,7 @@ class WebDavSyncActivity : AppCompatActivity() {
             Toast.makeText(this, getString(R.string.webdav_no_config_toast), Toast.LENGTH_SHORT).show()
             return
         }
-        uploadResults = emptyList()
+        clearOperationResults()
         setLoading(true, getString(R.string.webdav_uploading))
         ioExecutor.execute {
             if (!App.getInstance().acquireUserTransferLock(true)) {
@@ -296,13 +294,14 @@ class WebDavSyncActivity : AppCompatActivity() {
                     snapshot.forEachIndexed { index, config ->
                         pool.execute {
                             val displayName = config.name.ifBlank { getString(R.string.webdav_config_unnamed) }
+                            val effectiveSyncUrl = WebDavSyncConfig.resolveSyncDirUrl(config.url)
                             try {
                                 WebDavSyncManager(this).upload(config.url, config.user, config.pass, localSnapshot)
                                 WebDavSyncConfig.removePendingAccount(this, config.id)
-                                results[index] = AccountUploadResult(displayName, config.url, true, "")
+                                results[index] = AccountUploadResult(displayName, effectiveSyncUrl, true, "")
                             } catch (e: Exception) {
                                 e.printStackTrace()
-                                results[index] = AccountUploadResult(displayName, config.url, false, e.message.orEmpty())
+                                results[index] = AccountUploadResult(displayName, effectiveSyncUrl, false, e.message.orEmpty())
                             } finally {
                                 latch.countDown()
                             }
@@ -374,6 +373,7 @@ class WebDavSyncActivity : AppCompatActivity() {
             Toast.makeText(this, getString(R.string.webdav_uploading_background_toast), Toast.LENGTH_SHORT).show()
             return
         }
+        clearOperationResults()
         setLoading(true, getString(R.string.webdav_restoring))
         ioExecutor.execute {
             if (!App.getInstance().acquireUserTransferLock(true)) {
@@ -429,7 +429,7 @@ class WebDavSyncActivity : AppCompatActivity() {
             return
         }
         isVerifying = true
-        verifyResult = null
+        clearOperationResults()
         syncStatus = getString(R.string.webdav_verifying)
         ioExecutor.execute {
             if (!App.getInstance().acquireUserTransferLock(true)) {
@@ -755,7 +755,7 @@ private fun WebDavSyncScreen(
                 message = stringResource(
                     R.string.webdav_restore_confirm_message,
                     selectedConfig.name.ifBlank { stringResource(R.string.webdav_config_unnamed) },
-                    selectedConfig.url
+                    WebDavSyncConfig.resolveSyncDirUrl(selectedConfig.url)
                 ),
                 confirmText = stringResource(R.string.webdav_restore_confirm_action),
                 onConfirm = onConfirmRestore

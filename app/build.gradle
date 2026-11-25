@@ -61,6 +61,7 @@ dependencies {
     implementation libs.compose.material3
     implementation libs.reorderable
     implementation libs.coil.compose
+    implementation libs.okhttp
     debugImplementation libs.compose.ui.tooling
 
     // Room

@@ -77,7 +77,7 @@
     <string name="delete_image_desc">删除图片</string>
     <string name="drag_reorder_desc">拖动排序</string>
 
-    <string name="webdav_sync_info">说明：上传会同步到全部配置，恢复与校验使用当前选中的配置。</string>
+    <string name="webdav_sync_info">说明：上传会同步到全部配置，恢复与校验使用当前选中的配置；数据自动存放在服务器地址下的 DogCuisine 目录中。</string>
     <string name="webdav_config_list_title">我的 WebDAV 配置</string>
     <string name="webdav_config_add">新增配置</string>
     <string name="webdav_config_add_title">新增配置</string>
@@ -94,6 +94,7 @@
     <string name="webdav_no_selected_toast">请先选择一个 WebDAV 配置</string>
     <string name="webdav_uploading_background_toast">正在后台上传中，不可操作</string>
     <string name="webdav_url_required_toast">请填写 WebDAV URL</string>
+    <string name="webdav_url_userinfo_not_supported">地址中不要包含用户名或密码，请在下方输入框填写</string>
     <string name="webdav_url_invalid_toast">请输入以 http:// 或 https:// 开头的有效 WebDAV URL</string>
     <string name="webdav_uploading">正在上传数据库和图片到 WebDAV...</string>
     <string name="webdav_upload_done">上传完成</string>
@@ -107,8 +108,8 @@
     <string name="webdav_restore_failed_with_reason">恢复失败: %1$s</string>
     <string name="webdav_title">WebDAV 同步</string>
     <string name="webdav_subtitle">管理多个配置，上传全部、按配置恢复或校验</string>
-    <string name="webdav_url_label">WebDAV 目录 URL</string>
-    <string name="webdav_url_placeholder">例如：https://example.com/dav</string>
+    <string name="webdav_url_label">WebDAV 服务器地址</string>
+    <string name="webdav_url_placeholder">例如：https://example.com/dav（自动使用 DogCuisine 目录）</string>
     <string name="webdav_username_label">用户名</string>
     <string name="webdav_password_label">密码</string>
     <string name="webdav_upload_button">全部上传</string>
@@ -125,6 +126,7 @@
     <string name="webdav_manifest_missing">远端不存在 manifest.json，请先执行一次上传同步</string>
     <string name="webdav_manifest_download_failed">下载 manifest 失败，HTTP %1$d</string>
     <string name="webdav_upload_http_failed">WebDAV 上传失败，HTTP %1$d - %2$s</string>
+    <string name="webdav_mkcol_http_failed">WebDAV 创建目录失败，HTTP %1$d - %2$s</string>
     <string name="webdav_download_http_failed">WebDAV 下载失败，HTTP %1$d - %2$s</string>
     <string name="webdav_delete_http_failed">WebDAV 删除失败，HTTP %1$d - %2$s</string>
 

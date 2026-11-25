@@ -67,7 +67,7 @@ DogCuisine 是一个原生 Android 菜谱管理应用。它提供分类浏览、
 | 数据 | Room 2.6.1、SQLite |
 | 序列化 | Gson |
 | 图片 | Coil、Android Bitmap / ExifInterface |
-| 网络 | `HttpURLConnection` 实现的 WebDAV 客户端 |
+| 网络 | `HttpURLConnection` + `OkHttp`（`MKCOL` 建目录）实现的 WebDAV 客户端 |
 | 构建 | Gradle Wrapper 8.13、AGP 8.13.2、Kotlin 2.0.21 |
 
 ## 环境要求
@@ -222,20 +222,16 @@ dogcuisine_backup_yyyyMMdd_HHmmss.zip
 ### WebDAV 远端结构
 
 ```text
-<WebDAV 目录>/
+<WebDAV 服务器地址>/DogCuisine/
 ├── manifest.json
-└── data/
-    ├── db/
-    │   ├── dogcuisine.db
-    │   ├── dogcuisine.db-wal
-    │   └── dogcuisine.db-shm
-    └── images/
-        └── ...
+└── data_<URL-safe Base64(相对路径)>.bin
 ```
 
-- `manifest.json` 记录每个文件的相对路径、大小和 SHA-256。
+- 配置时只需填写 WebDAV 服务器地址（例如 `https://example.com/dav`），上传、恢复与校验会自动读写其下的 `DogCuisine` 目录，首次上传时自动通过 `MKCOL` 创建目录。
+- `manifest.json` 记录每个文件的逻辑相对路径（`db/*`、`images/*`）、大小和 SHA-256，实际文件以扁平的 `data_<base64>.bin` 形式存放，避免深层子目录兼容性问题。
 - 上传前通过 `PRAGMA wal_checkpoint(TRUNCATE)` 把 WAL 内容刷入主数据库，避免直接关闭正在使用的 Room 实例。
 - 下载恢复会先完成所有文件的校验，再关闭数据库、覆盖数据库与图片目录，最后调用 `App.reloadDatabase()`。
+- 若旧版配置曾将数据保存在非 `/DogCuisine` 目录，升级后统一读写 `<服务器地址>/DogCuisine`，原位置的旧备份不会被自动搬迁或删除。
 
 ## 设计规范
 
@@ -260,7 +256,7 @@ dogcuisine_backup_yyyyMMdd_HHmmss.zip
 - 恢复操作会整体覆盖本地数据库和图片目录，执行前建议先做一次本地备份。
 - 收藏和评分筛选使用负数 ID 的伪分类，不属于真实 `categories` 表数据。
 - Compose 主题当前固定为浅色暖色方案，深色模式尚未完整适配。
-- 项目中的单元测试和仪器测试仍为模板示例，主要依赖手动回归验证。
+- 项目目前仅对 WebDAV 同步与配置规范化逻辑编写了单元测试，其余功能与仪器测试仍主要依赖手动回归验证。
 
 ## 参与贡献
 
