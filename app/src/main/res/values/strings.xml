@@ -215,6 +215,28 @@
     <string name="sample_recipe_3_name">清炒西兰花</string>
     <string name="sample_recipe_3_desc">清爽脆嫩，保留蔬菜本味。</string>
 
+    <string name="lucky_draw_title">让小狗决定今天吃什么？</string>
+    <string name="lucky_draw_gift_ball_desc">盲盒抽奖</string>
+    <string name="lucky_draw_edge_tab_desc">展开礼物盒</string>
+    <string name="lucky_draw_box_hint">点击礼盒，让小狗替你决定</string>
+    <string name="lucky_draw_loading">正在召唤小狗…</string>
+    <string name="lucky_draw_spinning_hint">小狗正在努力挑选…</string>
+    <string name="lucky_draw_empty_title">礼盒空空的</string>
+    <string name="lucky_draw_empty_hint">还没有菜谱，先去添加一道吧</string>
+    <string name="lucky_draw_empty_scope_title">当前范围暂无菜谱</string>
+    <string name="lucky_draw_empty_scope_hint">勾选的分类下还没有菜谱，重新勾选分类或恢复全选吧</string>
+    <string name="lucky_draw_scope_all_format">范围：全部 · %1$d 道菜</string>
+    <string name="lucky_draw_scope_partial_format">范围：已选 %1$d/%2$d 类 · %3$d 道菜</string>
+    <string name="lucky_draw_scope_panel_title">勾选参与抽奖的分类</string>
+    <string name="lucky_draw_scope_select_all">恢复全选</string>
+    <string name="lucky_draw_scope_all_selected">已全选</string>
+    <string name="lucky_draw_scope_chip_format">%1$s %2$d</string>
+    <string name="lucky_draw_scope_orphan_label">未归类</string>
+    <string name="lucky_draw_result_format">今天就吃「%1$s」吧！</string>
+    <string name="lucky_draw_view_recipe">查看菜谱</string>
+    <string name="lucky_draw_draw_again">再抽一次</string>
+    <string name="lucky_draw_close_desc">关闭</string>
+
     <string-array name="level_names">
         <item>暗黑料理制造者</item>
         <item>狗狗学徒</item>

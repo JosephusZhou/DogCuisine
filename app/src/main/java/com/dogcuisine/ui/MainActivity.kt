@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -89,6 +90,9 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val SPLASH_DURATION_MS = 2000L
+        private const val PREF_LUCKY_DRAW = "lucky_draw_prefs"
+        private const val KEY_EXCLUDED_CATEGORY_IDS = "excluded_category_ids"
+        private const val KEY_EXCLUDE_ORPHAN_CATEGORY = "exclude_orphan_category"
     }
 
     private lateinit var database: AppDatabase
@@ -105,6 +109,14 @@ class MainActivity : AppCompatActivity() {
     private var totalRecipeCount by mutableStateOf(0L)
     private var overflowExpanded by mutableStateOf(false)
     private var pendingDeleteRecipe by mutableStateOf<RecipeEntity?>(null)
+    private var giftCollapsed by mutableStateOf(false)
+    private var luckyDrawVisible by mutableStateOf(false)
+    private var luckyDrawLoading by mutableStateOf(false)
+    private var luckyDrawRequestToken = 0L
+    private var luckyDrawRecipes by mutableStateOf<List<RecipeEntity>>(emptyList())
+    private var luckyDrawCategories by mutableStateOf<List<CategoryEntity>>(emptyList())
+    private var luckyDrawExcludedCategoryIds by mutableStateOf<Set<Long>>(emptySet())
+    private var luckyDrawExcludeOrphan by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashStartTime = System.currentTimeMillis()
@@ -153,7 +165,11 @@ class MainActivity : AppCompatActivity() {
                     onCategoryManageClick = { openCategoryManage() },
                     onAddClick = { openAddRecipe() },
                     onProfileClick = { openProfile() },
-                    onAboutClick = { openAbout() }
+                    onAboutClick = { openAbout() },
+                    giftCollapsed = giftCollapsed,
+                    onGiftCollapsedChange = { giftCollapsed = it },
+                    isLuckyDialogVisible = luckyDrawVisible,
+                    onGiftBallClick = { openLuckyDraw() }
                 )
                 DeleteConfirmDialog(
                     recipe = pendingDeleteRecipe,
@@ -163,6 +179,23 @@ class MainActivity : AppCompatActivity() {
                         deleteRecipe(it)
                     }
                 )
+                if (luckyDrawVisible) {
+                    LuckyDrawDialog(
+                        loading = luckyDrawLoading,
+                        recipes = luckyDrawRecipes,
+                        categories = luckyDrawCategories,
+                        excludedCategoryIds = luckyDrawExcludedCategoryIds,
+                        excludeOrphanCategory = luckyDrawExcludeOrphan,
+                        onToggleCategoryExcluded = { toggleLuckyDrawCategoryExcluded(it) },
+                        onToggleOrphanExcluded = { toggleLuckyDrawOrphanExcluded() },
+                        onSelectAllCategories = { selectAllLuckyDrawCategories() },
+                        onDismiss = { closeLuckyDraw() },
+                        onViewRecipe = { recipe ->
+                            closeLuckyDraw()
+                            openRecipeDetail(recipe)
+                        }
+                    )
+                }
             }
         }
 
@@ -172,6 +205,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         database = App.getInstance().getDatabase()
+        giftCollapsed = false
         updateRecipeCountTitle()
         loadCategoriesFromDb()
     }
@@ -187,6 +221,100 @@ class MainActivity : AppCompatActivity() {
 
     private fun openAddRecipe() {
         startActivity(AddRecipeActivity.createIntent(this))
+    }
+
+    private fun openLuckyDraw() {
+        val requestToken = ++luckyDrawRequestToken
+        luckyDrawVisible = true
+        luckyDrawLoading = true
+        luckyDrawRecipes = emptyList()
+        luckyDrawCategories = emptyList()
+        luckyDrawExcludedCategoryIds = loadLuckyDrawExcludedCategoryIds()
+        luckyDrawExcludeOrphan = loadLuckyDrawExcludeOrphan()
+        ioExecutor.execute {
+            val currentDb = App.getInstance().getDatabase()
+            val recipeList = runCatching { currentDb.recipeDao().getAll() }.getOrDefault(emptyList())
+            val categoryList = runCatching { currentDb.categoryDao().getAll() }.getOrDefault(emptyList())
+            runOnUiThread {
+                // 查询期间页面销毁或弹窗已关闭/重开，迟到结果不再回写状态
+                if (isFinishing || isDestroyed || !luckyDrawVisible || requestToken != luckyDrawRequestToken) {
+                    return@runOnUiThread
+                }
+                luckyDrawRecipes = recipeList.toList()
+                luckyDrawCategories = categoryList.toList()
+                val validCategoryIds = categoryList.mapNotNull { it.id }.toSet()
+                val cleanedExcluded = luckyDrawExcludedCategoryIds.filterTo(HashSet()) { it in validCategoryIds }
+                if (cleanedExcluded.size != luckyDrawExcludedCategoryIds.size) {
+                    luckyDrawExcludedCategoryIds = cleanedExcluded
+                    saveLuckyDrawExcludedCategoryIds(cleanedExcluded)
+                }
+                luckyDrawLoading = false
+            }
+        }
+    }
+
+    private fun closeLuckyDraw() {
+        luckyDrawRequestToken++
+        luckyDrawVisible = false
+        luckyDrawLoading = false
+        luckyDrawRecipes = emptyList()
+        luckyDrawCategories = emptyList()
+    }
+
+    private fun loadLuckyDrawExcludedCategoryIds(): Set<Long> {
+        val raw = getSharedPreferences(PREF_LUCKY_DRAW, MODE_PRIVATE)
+            .getStringSet(KEY_EXCLUDED_CATEGORY_IDS, emptySet())
+            .orEmpty()
+        return raw.mapNotNull { it.toLongOrNull() }.toSet()
+    }
+
+    private fun saveLuckyDrawExcludedCategoryIds(excludedIds: Set<Long>) {
+        // SharedPreferences.putStringSet 必须传入新的集合副本，避免直接修改原集合引用
+        val serialized = excludedIds.mapTo(HashSet()) { it.toString() }
+        getSharedPreferences(PREF_LUCKY_DRAW, MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_EXCLUDED_CATEGORY_IDS, serialized)
+            .apply()
+    }
+
+    private fun loadLuckyDrawExcludeOrphan(): Boolean {
+        return getSharedPreferences(PREF_LUCKY_DRAW, MODE_PRIVATE)
+            .getBoolean(KEY_EXCLUDE_ORPHAN_CATEGORY, false)
+    }
+
+    private fun saveLuckyDrawExcludeOrphan(exclude: Boolean) {
+        getSharedPreferences(PREF_LUCKY_DRAW, MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_EXCLUDE_ORPHAN_CATEGORY, exclude)
+            .apply()
+    }
+
+    private fun toggleLuckyDrawCategoryExcluded(categoryId: Long) {
+        val validCategoryIds = luckyDrawCategories.mapNotNull { it.id }.toSet()
+        if (categoryId !in validCategoryIds) return
+        val updated = luckyDrawExcludedCategoryIds.filterTo(HashSet()) { it in validCategoryIds }
+        if (!updated.add(categoryId)) {
+            updated.remove(categoryId)
+        }
+        luckyDrawExcludedCategoryIds = updated
+        saveLuckyDrawExcludedCategoryIds(updated)
+    }
+
+    private fun toggleLuckyDrawOrphanExcluded() {
+        val next = !luckyDrawExcludeOrphan
+        luckyDrawExcludeOrphan = next
+        saveLuckyDrawExcludeOrphan(next)
+    }
+
+    private fun selectAllLuckyDrawCategories() {
+        if (luckyDrawExcludedCategoryIds.isNotEmpty()) {
+            luckyDrawExcludedCategoryIds = emptySet()
+            saveLuckyDrawExcludedCategoryIds(emptySet())
+        }
+        if (luckyDrawExcludeOrphan) {
+            luckyDrawExcludeOrphan = false
+            saveLuckyDrawExcludeOrphan(false)
+        }
     }
 
     private fun openProfile() {
@@ -333,7 +461,11 @@ private fun MainScreen(
     onCategoryManageClick: () -> Unit,
     onAddClick: () -> Unit,
     onProfileClick: () -> Unit,
-    onAboutClick: () -> Unit
+    onAboutClick: () -> Unit,
+    giftCollapsed: Boolean,
+    onGiftCollapsedChange: (Boolean) -> Unit,
+    isLuckyDialogVisible: Boolean,
+    onGiftBallClick: () -> Unit
 ) {
     val recipeListState = rememberLazyListState()
 
@@ -387,6 +519,15 @@ private fun MainScreen(
                 )
             }
         }
+        GiftBoxEntry(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding(),
+            collapsed = giftCollapsed,
+            onCollapsedChange = onGiftCollapsedChange,
+            isDialogVisible = isLuckyDialogVisible,
+            onGiftBallClick = onGiftBallClick
+        )
     }
 }
 
