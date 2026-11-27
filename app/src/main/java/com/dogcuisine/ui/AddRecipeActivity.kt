@@ -475,6 +475,7 @@ class AddRecipeActivity : AppCompatActivity() {
                 App.getInstance().getDatabase().recipeDao().insert(entity)
 
                 val levelUpName = if (editingIdSnapshot > 0L) null else checkLevelUpIfNeeded()
+                App.getInstance().markLocalDataChanged()
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     App.getInstance().requestAutoWebDavUploadIfConfigured()

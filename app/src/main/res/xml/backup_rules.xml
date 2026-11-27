@@ -7,4 +7,5 @@
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="webdav_pending_sync.xml"/>
+    <exclude domain="sharedpref" path="auto_backup.xml"/>
 </full-backup-content>

@@ -1,11 +1,15 @@
 package com.dogcuisine;
 
+import android.app.Activity;
 import android.app.Application;
 import android.content.ContentUris;
 import android.content.ContentValues;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 
 import androidx.annotation.NonNull;
@@ -19,6 +23,8 @@ import com.dogcuisine.data.StepItem;
 import com.dogcuisine.data.UserProfileEntity;
 import com.dogcuisine.sync.WebDavSyncConfig;
 import com.dogcuisine.sync.WebDavSyncManager;
+import com.dogcuisine.ui.BackupRestoreActivity;
+import com.dogcuisine.ui.WebDavSyncActivity;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
@@ -46,15 +52,19 @@ import java.util.zip.ZipOutputStream;
 public class App extends Application {
 
     private static App instance;
-    private AppDatabase database;
+    private volatile AppDatabase database;
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService autoSyncExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService autoBackupExecutor = Executors.newSingleThreadExecutor();
     private final ReentrantLock transferLock = new ReentrantLock();
+    private final Object autoBackupMetaLock = new Object();
     private final AtomicBoolean regularAutoSyncRunning = new AtomicBoolean(false);
     private final AtomicBoolean coldStartSyncRunning = new AtomicBoolean(false);
     private final AtomicBoolean autoSyncRequested = new AtomicBoolean(false);
     private final AtomicBoolean coldStartCancelled = new AtomicBoolean(false);
+    private final AtomicBoolean autoBackupInProgress = new AtomicBoolean(false);
+    private final AutoBackupPolicy.ForegroundTransitionTracker foregroundTransitionTracker =
+            new AutoBackupPolicy.ForegroundTransitionTracker();
     private volatile ExecutorService activeColdStartPool = null;
 
     private static final int COLD_START_CONNECT_TIMEOUT_MS = 8000;
@@ -62,6 +72,8 @@ public class App extends Application {
 
     private static final String PREF_AUTO_BACKUP = "auto_backup";
     private static final String KEY_LAST_AUTO_BACKUP_TIME = "last_auto_backup_time";
+    private static final String KEY_DATA_CHANGE_VERSION = "data_change_version";
+    private static final String KEY_LAST_BACKED_UP_VERSION = "last_backed_up_version";
     private static final String AUTO_BACKUP_PREFIX = "dogcuisine_autobackup_";
     private static final long AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000L; // 1 day
     private static final int AUTO_BACKUP_KEEP_COUNT = 3;
@@ -71,6 +83,7 @@ public class App extends Application {
         super.onCreate();
         instance = this;
         database = AppDatabase.getInstance(this);
+        registerForegroundAutoBackupCallback();
 
         // 确保数据库文件创建，并在首次运行时填充示例数据（仅当表为空）
         ioExecutor.execute(() -> {
@@ -129,14 +142,60 @@ public class App extends Application {
             // 执行图片清理操作
             cleanupUnusedImages();
 
-            // 数据库初始化完成后，检查并执行自动本地备份
-            triggerAutoBackupIfNeeded();
-
             // 冷启动升级既有 WebDAV 配置 URL（去除 query/fragment/尾斜杠及末尾 DogCuisine）
             WebDavSyncConfig.migrateUrlsIfNeeded(this);
 
-            // 冷启动仅对待同步账本中未完成的账号补传
-            requestColdStartWebDavSyncIfConfigured();
+            // 冷启动先在 autoBackupExecutor 上执行自动本地备份，再触发冷启动 WebDAV 补传：
+            // 既不阻塞 ioExecutor 首页加载，也避免两个冷启动任务并发抢锁。
+            scheduleAutoBackup(this::requestColdStartWebDavSyncIfConfigured);
+
+            // 在冷启动编排提交后再开放前台切回触发，避免极短时间窗口内重复占位
+            foregroundTransitionTracker.markStartupInitCompleted();
+        });
+    }
+
+    private void registerForegroundAutoBackupCallback() {
+        registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
+            @Override
+            public void onActivityCreated(@NonNull Activity activity, @Nullable Bundle savedInstanceState) {
+            }
+
+            @Override
+            public void onActivityStarted(@NonNull Activity activity) {
+                if (foregroundTransitionTracker.onActivityStarted(SystemClock.elapsedRealtime())) {
+                    // 备份恢复页（如从系统文件选择器选完 zip 返回）和 WebDAV 同步页切回时不触发自动备份，
+                    // 避免与用户手动恢复/同步争抢 transferLock 或在覆盖旧数据前多打废包顶掉历史备份
+                    if (activity instanceof BackupRestoreActivity
+                            || activity instanceof WebDavSyncActivity) {
+                        return;
+                    }
+                    triggerAutoBackupIfNeeded();
+                }
+            }
+
+            @Override
+            public void onActivityResumed(@NonNull Activity activity) {
+            }
+
+            @Override
+            public void onActivityPaused(@NonNull Activity activity) {
+            }
+
+            @Override
+            public void onActivityStopped(@NonNull Activity activity) {
+                foregroundTransitionTracker.onActivityStopped(
+                        activity.isChangingConfigurations(),
+                        SystemClock.elapsedRealtime()
+                );
+            }
+
+            @Override
+            public void onActivitySaveInstanceState(@NonNull Activity activity, @NonNull Bundle outState) {
+            }
+
+            @Override
+            public void onActivityDestroyed(@NonNull Activity activity) {
+            }
         });
     }
 
@@ -272,6 +331,7 @@ public class App extends Application {
     }
 
     public void requestAutoWebDavUploadIfConfigured() {
+        markLocalDataChanged();
         List<WebDavSyncConfig> currentConfigs = WebDavSyncConfig.loadAll(this);
         if (currentConfigs.isEmpty()) {
             return;
@@ -462,6 +522,20 @@ public class App extends Application {
     public void clearPendingSyncStateOnRestore() {
         autoSyncRequested.set(false);
         WebDavSyncConfig.clearPendingAccounts(this);
+        markLocalDataChanged();
+    }
+
+    /**
+     * 记录本地数据发生过有效变更（编辑菜谱/分类/收藏/评分，或本地/WebDAV 恢复），
+     * 递增与系统时钟无关的单调版本号，供自动本地备份判断是否需要生成新副本。线程安全，可从任意线程调用。
+     */
+    public void markLocalDataChanged() {
+        synchronized (autoBackupMetaLock) {
+            SharedPreferences prefs = getSharedPreferences(PREF_AUTO_BACKUP, MODE_PRIVATE);
+            long currentVersion = prefs.getLong(KEY_DATA_CHANGE_VERSION, 0L);
+            long nextVersion = AutoBackupPolicy.nextChangeVersion(currentVersion);
+            prefs.edit().putLong(KEY_DATA_CHANGE_VERSION, nextVersion).apply();
+        }
     }
 
     public ExecutorService ioExecutor() {
@@ -470,37 +544,90 @@ public class App extends Application {
 
     // ==================== 自动本地备份 ====================
 
+    private boolean shouldRunAutoBackupNow() {
+        synchronized (autoBackupMetaLock) {
+            SharedPreferences prefs = getSharedPreferences(PREF_AUTO_BACKUP, MODE_PRIVATE);
+            long lastBackupTime = prefs.getLong(KEY_LAST_AUTO_BACKUP_TIME, 0L);
+            long dataChangeVersion = prefs.getLong(KEY_DATA_CHANGE_VERSION, 0L);
+            long lastBackedUpVersion = prefs.getLong(KEY_LAST_BACKED_UP_VERSION, 0L);
+            return AutoBackupPolicy.shouldRunAutoBackup(
+                    System.currentTimeMillis(),
+                    lastBackupTime,
+                    dataChangeVersion,
+                    lastBackedUpVersion,
+                    AUTO_BACKUP_INTERVAL_MS
+            );
+        }
+    }
+
     /**
      * 检查是否需要自动备份，如果需要则在 autoBackupExecutor 上异步执行
      */
     private void triggerAutoBackupIfNeeded() {
-        long lastBackupTime = getSharedPreferences(PREF_AUTO_BACKUP, MODE_PRIVATE)
-                .getLong(KEY_LAST_AUTO_BACKUP_TIME, 0);
-        long now = System.currentTimeMillis();
-        if (now - lastBackupTime < AUTO_BACKUP_INTERVAL_MS) {
-            return;
-        }
-        autoBackupExecutor.execute(() -> {
-            if (!transferLock.tryLock()) {
-                return;
-            }
-            try {
-                performAutoBackup();
-                cleanupOldAutoBackups();
-            } catch (Exception e) {
-                e.printStackTrace();
-            } finally {
-                transferLock.unlock();
-            }
-        });
+        scheduleAutoBackup(null);
     }
 
     /**
-     * 执行自动备份：通过 WAL checkpoint 确保数据完整，将数据库文件和图片打包为 zip，
-     * 写入公共下载目录，成功后记录备份时间
+     * 在 autoBackupExecutor 上调度自动本地备份；无论是否执行或成功，最终都会执行 onFinished（若有）。
+     */
+    private void scheduleAutoBackup(@Nullable Runnable onFinished) {
+        if (!shouldRunAutoBackupNow()) {
+            if (onFinished != null) {
+                onFinished.run();
+            }
+            return;
+        }
+        if (!autoBackupInProgress.compareAndSet(false, true)) {
+            if (onFinished != null) {
+                onFinished.run();
+            }
+            return;
+        }
+        try {
+            autoBackupExecutor.execute(() -> {
+                try {
+                    if (transferLock.tryLock()) {
+                        try {
+                            if (shouldRunAutoBackupNow()) {
+                                performAutoBackup();
+                                cleanupOldAutoBackups();
+                            }
+                        } catch (Exception e) {
+                            e.printStackTrace();
+                        } finally {
+                            transferLock.unlock();
+                        }
+                    }
+                } finally {
+                    autoBackupInProgress.set(false);
+                    if (onFinished != null) {
+                        onFinished.run();
+                    }
+                }
+            });
+        } catch (RuntimeException e) {
+            autoBackupInProgress.set(false);
+            if (onFinished != null) {
+                onFinished.run();
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * 执行自动备份：在 WAL checkpoint 前拍下当前数据变更版本号与快照时间，
+     * 将数据库文件和图片打包为 zip 写入公共下载目录，成功后一并记录备份时间与已覆盖版本号。
      */
     private void performAutoBackup() throws Exception {
-        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(new Date());
+        long backupSnapshotTime = System.currentTimeMillis();
+        long snapshotVersion;
+        synchronized (autoBackupMetaLock) {
+            snapshotVersion = getSharedPreferences(PREF_AUTO_BACKUP, MODE_PRIVATE)
+                    .getLong(KEY_DATA_CHANGE_VERSION, 0L);
+        }
+
+        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA)
+                .format(new Date(backupSnapshotTime));
         String fileName = AUTO_BACKUP_PREFIX + ts + ".zip";
 
         File dbFile = getDatabasePath("dogcuisine.db");
@@ -508,7 +635,7 @@ public class App extends Application {
 
         // 将 WAL 内容刷入主数据库文件，不关闭数据库，避免并发访问风险
         // 注意：Android 的 execSQL 不支持 PRAGMA，必须用 query 方式执行
-        database.getOpenHelper().getWritableDatabase()
+        getDatabase().getOpenHelper().getWritableDatabase()
                 .query("PRAGMA wal_checkpoint(TRUNCATE)").close();
 
         ContentValues values = new ContentValues();
@@ -548,11 +675,14 @@ public class App extends Application {
             throw e;
         }
 
-        // 记录备份时间
-        getSharedPreferences(PREF_AUTO_BACKUP, MODE_PRIVATE)
-                .edit()
-                .putLong(KEY_LAST_AUTO_BACKUP_TIME, System.currentTimeMillis())
-                .apply();
+        // 记录快照时间与已覆盖的变更版本：打包期间发生的并发修改会递增到更大版本号，不会被本次备份误吞
+        synchronized (autoBackupMetaLock) {
+            getSharedPreferences(PREF_AUTO_BACKUP, MODE_PRIVATE)
+                    .edit()
+                    .putLong(KEY_LAST_AUTO_BACKUP_TIME, backupSnapshotTime)
+                    .putLong(KEY_LAST_BACKED_UP_VERSION, snapshotVersion)
+                    .apply();
+        }
     }
 
     /**
